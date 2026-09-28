@@ -1,13 +1,15 @@
 # dumahadaba
 
-Dump Malware Hash DataBase. The script downloads the SQLite database from https://github.com/CYB3RMX/MalwareHashDB/ and it dumps the content (MD5 hash values of malware and their descriptions)
-to a GNU/Linux compatible text hash file so that it can be processed further by tools which are able to handle plain text hash value lists. The script also detects records in HashDB that have a hash value but no description (those will be fixed in the dump), and records that do not represent valid MD5 hash values (those will be ignored in the dump).
+Dump Malware Hash DataBase. The script downloads the SQLite database from https://github.com/CYB3RMX/MalwareHashDB/ and dumps the content (MD5 hash values of malware and their descriptions)
+to a GNU/Linux-compatible text hash file so that it can be further processed by tools that can handle plain-text lists of hash values. The script also detects records in HashDB that have a hash value but no description (those are fixed in the dump), records that do not represent valid MD5 hash values (those are ignored), and hash values that occur more than once (their descriptions are merged into a single record).
 
-## Dump the data base
+Progress and statistics are written to standard output, while warnings and infos are written to standard error, so that you can separate them by redirection.
+
+## Dump the database
 
 ```
 $ ./dumahadaba.py
-The file called ./HashDB is already there, do you want to download the lastest version from https://github.com/CYB3RMX/MalwareHashDB/raw/main/HashDB? [y]:
+The file called ./HashDB is already there, do you want to download the latest version from https://github.com/CYB3RMX/MalwareHashDB/raw/main/HashDB? [y]:
 Calculating hash of ./HashDB ...
 Downloading the latest database from https://github.com/CYB3RMX/MalwareHashDB/raw/main/HashDB and saving it to ./HashDB ...
 Calculating hash of ./HashDB ...
@@ -15,16 +17,37 @@ This is the same database that we have had previously.
 The MalwareHashDB.dump.md5 is already there.
 Do you want to regenerate the hash file? [y]:
 Generating the hash file MalwareHashDB.dump.md5, please wait ...
-Warning: There is no description for hash value c26d10bb3f1f2471829499da20f35c64, I set the value to "<malware, but no description>".
+Info: The hash value 3f4a16b29f2f0532b7ce3e7656799125 occurs 2 times, merging descriptions: Trojan.GenericKD.39059716 | Trojan.Win32.Agent2.4!c
+Info: The hash value d5d2c4ac6c724cd63b69ca054713e278 occurs 2 times, merging descriptions: Trojan.GenericKD.39061147 | win/malicious_confidence_100% (W)
+[5 more info lines]
 
 0 invalid records have been ignored.
-1 record has been fixed.
-354976 valid MD5 records have been written to MalwareHashDB.dump.md5.
+0 records have been fixed.
+7 records have been merged because of duplicate hash values.
+368761 valid MD5 records have been written to MalwareHashDB.dump.md5.
+```
+
+The database is downloaded to a temporary file and is only put in place after it has been verified to be a readable MalwareHashDB database, so a failed download cannot destroy the copy that you already have.
+
+## Options
+
+```
+$ ./dumahadaba.py --help
+usage: dumahadaba.py [-h] [-d PATH] [-o PATH] [-u URL]
+
+options:
+  -h, --help           show this help message and exit
+  -d, --database PATH  path of the local SQLite database
+                       (default: ./HashDB)
+  -o, --output PATH    path of the generated hash file
+                       (default: MalwareHashDB.dump.md5)
+  -u, --url URL        URL to download the database from
+                       (default: https://github.com/CYB3RMX/MalwareHashDB/raw/main/HashDB)
 ```
 
 ## Use the dump
 
-You can use the text based data base dump to find malware on your devices by using tools like [Jacksum](https://github.com/jonelo/Jacksum) which is able to identify files by hash value lists.
+You can use the text-based database dump to find malware on your devices with tools such as [Jacksum](https://github.com/jonelo/Jacksum), which can identify files by lists of hash values.
 
 ```
 $ jacksum -a md5 --wanted-list MalwareHashDB.dump.md5 --style linux .
@@ -46,4 +69,19 @@ Jacksum: total bytes read (human readable): 57 MiB, 848 KiB, 250 bytes
 Jacksum: total file read errors: 0
 
 Jacksum: elapsed time: 7 s, 153 ms
+```
+
+## Requirements
+
+Python 3 and the [requests](https://pypi.org/project/requests/) package. Everything else comes from the standard library.
+
+On systems where the Python installation is managed by a package manager
+(Homebrew on macOS, or a Debian/Ubuntu system Python), `pip install requests`
+refuses to write into it (`error: externally-managed-environment`). Use a
+virtual environment in the directory of the script instead:
+
+```
+python3 -m venv .venv
+.venv/bin/pip install requests
+.venv/bin/python3 dumahadaba.py
 ```

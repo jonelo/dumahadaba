@@ -47,29 +47,75 @@ options:
 
 ## Use the dump
 
-You can use the text-based database dump to find malware on your devices with tools such as [Jacksum](https://github.com/jonelo/Jacksum), which can identify files by lists of hash values.
+You can use the text-based database dump to find malware on your devices with tools such as [Jacksum](https://github.com/jonelo/Jacksum), which can identify files by lists of hash values. This command searches the current directory and its subdirectories:
 
 ```
 $ jacksum -a md5 --wanted-list MalwareHashDB.dump.md5 --style linux .
-Jacksum: Info: Option --compat/-style has been set, setting implicitly -a md5 -E hex -F "#ESCAPETAG#CHECKSUM{hex} *#FILENAME", stdin-name=-
+```
 
-Jacksum: total lines in check file: 336587
-Jacksum: improperly formatted lines in check file: 0
-Jacksum: properly formatted lines in check file: 336587
+### Try it with the EICAR test file
+
+You do not need real malware to see a match. The [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) was made for testing antivirus software: it is a harmless 68-byte text file (and at the same time a tiny DOS program that just prints a message), and antivirus products have agreed to report it as if it were malware.
+
+> **Your antivirus software is supposed to interfere here.** If it is active, it will most likely block the download, or delete the file or move it to quarantine as soon as it is written. Jacksum then cannot find or read the file, and the test below does not work. That is neither an error of Jacksum nor of the dump, it only shows that your antivirus software is doing its job. Do not switch it off for this test, use the [variant without a file](#without-a-file) instead. On a device that is managed by your company, the test file can also raise an alert at your IT department.
+
+The database does not contain the original file, but it does contain the variant that ends with a Windows line break (CRLF), which is 70 bytes long:
+
+```
+$ grep e7e5fa40569514ec442bbdf755d89c2f MalwareHashDB.dump.md5
+e7e5fa40569514ec442bbdf755d89c2f  Marker.Dos.EICAR-Test-File.dyb
+```
+
+Download the original file, and create a copy that has the CRLF appended (Linux, macOS, or a Unix-like shell on Windows):
+
+```
+$ mkdir eicar
+$ curl -o eicar/eicar.com.txt https://secure.eicar.org/eicar.com.txt
+$ (cat eicar/eicar.com.txt; printf '\r\n') > eicar/eicar-crlf.com.txt
+```
+
+Jacksum recognizes the copy and prints the description from the dump in brackets. By default, it lists matching files only; with `--wanted-list-filter all` it also lists the files that do not match, followed by their hash value (output of Jacksum 4.0.2):
+
+```
+$ jacksum -a md5 --wanted-list MalwareHashDB.dump.md5 --wanted-list-filter all --style linux eicar
+Jacksum: Info: Option --compat/--style has been set, setting implicitly -a md5 -E hex -F "#ESCAPETAG#CHECKSUM{hex} *#FILENAME", stdin-name=-
+    MATCH  eicar/eicar-crlf.com.txt (Marker.Dos.EICAR-Test-File.dyb)
+ NO MATCH  eicar/eicar.com.txt (44d88612fea8a8f36de82e1278abb02f)
+
+Jacksum: total lines in wanted list: 368761
+Jacksum: improperly formatted lines in wanted list: 0
+Jacksum: properly formatted lines in wanted list: 368761
 Jacksum: ignored lines (empty lines and comments): 0
-Jacksum: correctness of check file: 100.00 %
+Jacksum: correctness of wanted list: 100.00 %
 
-Jacksum: total number of wanted hashes: 336587
-Jacksum: files matching wanted hashes (MATCH): 0
-Jacksum: files not matching wanted hashes (NO MATCH): 5
+Jacksum: total number of wanted hashes: 368761
+Jacksum: files matching wanted hashes (MATCH): 1
+Jacksum: files not matching wanted hashes (NO MATCH): 1
 
-Jacksum: total files read successfully: 5
-Jacksum: total bytes read: 60637434
-Jacksum: total bytes read (human readable): 57 MiB, 848 KiB, 250 bytes
+Jacksum: total files read successfully: 2
+Jacksum: total bytes read: 138
+Jacksum: total bytes read (human readable): 138 bytes
 Jacksum: total file read errors: 0
 
-Jacksum: elapsed time: 7 s, 153 ms
+Jacksum: elapsed time: 424 ms
 ```
+
+The original file does not match, because its hash value is not in the database. Two additional bytes are enough to get a completely different hash value, so a list of hash values only finds exact copies of known files. It does not replace antivirus software, which also examines the content of files.
+
+Delete the test files afterwards with `rm -r eicar`.
+
+#### Without a file
+
+If your antivirus software removes the test file, pass the data to Jacksum by standard input, so that it is never written to the disk:
+
+```
+$ (curl -s https://secure.eicar.org/eicar.com.txt; printf '\r\n') | jacksum -a md5 --wanted-list MalwareHashDB.dump.md5 --style linux -
+[...]
+    MATCH  <stdin> (Marker.Dos.EICAR-Test-File.dyb)
+[...]
+```
+
+This does not help if the download itself is blocked, for example by a web filter.
 
 ## Requirements
 

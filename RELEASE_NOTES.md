@@ -1,5 +1,26 @@
 # Release Notes
 
+## Dec 27, 2026, v1.0.1
+
+### Fixed
+
+- `--database` and `--output` can no longer lead to the same file. Previously the hash file was written over the database.
+- A downloaded database is also checked for the columns `hash` and `name` before it replaces the local one. Previously a `HashDB` table with other columns passed the check, replaced the good database, and only then made the dump fail.
+- If the local database is a symbolic link, a download updates the file it points to. Previously the link itself was replaced by a regular file.
+- Control characters in the database, such as terminal escape sequences, vertical tabs, or Unicode line separators, are replaced by a space, so they reach neither the hash file nor the terminal. Previously only line breaks and tabs were replaced. A sequence of control characters, such as CR LF, now becomes one space instead of several.
+- Values that are not text (SQLite does not enforce column types) and malformed UTF-8 no longer abort the dump.
+- File errors, such as a directory given as a path, missing permissions, or a full disk, the end of the input, and Ctrl+C end the script with a message and a non-zero status instead of a traceback. If the hash file could not be written completely, the script says so.
+- The prompts also accept `Y` and `N`, and ignore surrounding spaces.
+
+### Added
+
+- Unit tests in `test_dumahadaba.py`, which need neither the network nor additional packages.
+
+### Effect on the generated hash file
+
+None for the current database, the dump is identical to the one of v1.0.0.
+
+
 ## Sept 28, 2026, v1.0.0
 
 ### Fixed

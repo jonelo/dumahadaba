@@ -25,12 +25,11 @@
 import argparse
 import hashlib
 import os
-import os.path
+import pathlib
 import re
 import sqlite3
 import sys
 import tempfile
-import urllib.request
 
 import requests
 
@@ -43,6 +42,7 @@ NO_DESCRIPTION = "<malware, but no description>"
 DESCRIPTION_SEPARATOR = " | "
 SQLITE_MAGIC = b"SQLite format 3\x00"
 MD5_PATTERN = re.compile(r'[0-9a-fA-F]{32}')
+CONTROL_CHARACTERS_PATTERN = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]+')
 CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_TIMEOUT = 60
 
@@ -61,13 +61,18 @@ There is NO WARRANTY, to the extent permitted by law.\
 """
 
 
+class DumpError(Exception):
+    """an expected failure, its text is meant to be read by the user"""
+
+
 # functions
 def message(text):
-    """prints a warning or an info to standard error"""
+    """prints a warning, an info, or an error to standard error"""
     print(text, file=sys.stderr)
 
 
 def parse_args():
+    """parses the command line"""
     parser = argparse.ArgumentParser(
         description=HELP_DESCRIPTION,
         epilog=HELP_EPILOG,
@@ -85,21 +90,18 @@ def parse_args():
 
 
 def yesno(prompt):
-    answer = None
-    while answer not in ("y", "n"):
-        answer = input(prompt)
-        if answer == "y" or answer == "":
+    """asks until the answer is y or n, an empty answer means yes"""
+    while True:
+        answer = input(prompt).strip().lower()
+        if answer in ("", "y"):
             return True
-            # Do this.
-        elif answer == "n":
+        if answer == "n":
             return False
-            # Do that.
-        else:
-            print("Please enter y or n.")
+        print("Please enter y or n.")
 
 
-# returns a SHA-256 hash value from a file
 def hashfile(filename):
+    """returns the SHA-256 hash value of a file"""
     digest = hashlib.sha256()
     with open(filename, "rb") as f:
         while chunk := f.read(CHUNK_SIZE):
@@ -107,27 +109,51 @@ def hashfile(filename):
     return digest.hexdigest()
 
 
-# returns singular or plural text fragment, depending on the number
 def singular_or_plural(number):
-    if (number == 1):
-        return " has"
-    else:
-        return "s have"
+    """returns a singular or plural text fragment, depending on the number"""
+    return " has" if number == 1 else "s have"
 
 
-# returns a read-only SQLite URI for a file, so that a missing database is
-# never created on the fly and an existing one is never modified
-def read_only_uri(filename):
-    return "file:" + urllib.request.pathname2url(os.path.abspath(filename)) + "?mode=ro"
+def is_same_file(filename1, filename2):
+    """tells whether two paths lead to the same file, which may not exist yet"""
+    if os.path.exists(filename1) and os.path.exists(filename2):
+        return os.path.samefile(filename1, filename2)
+    return os.path.realpath(filename1) == os.path.realpath(filename2)
 
 
-# opens a database read-only, raises sqlite3.Error if it is not usable
+def decode_text(data):
+    """decodes UTF-8 bytes, malformed input is replaced rather than rejected"""
+    return data.decode("utf-8", errors="replace")
+
+
+def clean_text(value):
+    """returns a column value as a single line of text
+
+    SQLite does not enforce column types, so the value can be of any type. The
+    database is foreign data, so control characters (line breaks, tabs, but
+    also terminal escape sequences) must reach neither the hash file nor the
+    terminal.
+    """
+    if value is None:
+        return ""
+    text = decode_text(value) if isinstance(value, bytes) else str(value)
+    return CONTROL_CHARACTERS_PATTERN.sub(" ", text).strip()
+
+
 def connect_read_only(filename):
-    return sqlite3.connect(read_only_uri(filename), uri=True)
+    """opens a database, raises sqlite3.Error if that is not possible
+
+    Read-only means that a missing database is never created on the fly and
+    that an existing one is never modified.
+    """
+    uri = pathlib.Path(filename).resolve().as_uri() + "?mode=ro"
+    connection = sqlite3.connect(uri, uri=True)
+    connection.text_factory = decode_text
+    return connection
 
 
-# raises ValueError if the file does not look like a MalwareHashDB database
 def check_database(filename):
+    """raises ValueError if the file is not a readable MalwareHashDB database"""
     with open(filename, "rb") as f:
         if f.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
             raise ValueError("the downloaded file is not a SQLite database "
@@ -135,21 +161,25 @@ def check_database(filename):
     try:
         connection = connect_read_only(filename)
         try:
-            connection.execute("SELECT count(*) FROM HashDB").fetchone()
+            # reads the entire table and requires the columns that we dump
+            connection.execute("SELECT count(hash), count(name) FROM HashDB").fetchone()
         finally:
             connection.close()
     except sqlite3.Error as error:
         raise ValueError(f"the downloaded database is not readable: {error}") from error
 
 
-# downloads the database to a temporary file, verifies it, and only then
-# replaces the destination, so that a failed download cannot destroy a
-# database that is already there
 def download_database(url, destination):
-    destination = os.path.abspath(destination)
-    directory = os.path.dirname(destination)
+    """downloads the database and replaces the destination with it
+
+    The download goes to a temporary file that is verified first, so that a
+    failed download cannot destroy a database that is already there. If the
+    destination is a symbolic link, the file it points to is replaced.
+    """
+    destination = os.path.realpath(destination)
     descriptor, temp_filename = tempfile.mkstemp(
-        prefix=os.path.basename(destination) + ".", suffix=".part", dir=directory)
+        prefix=os.path.basename(destination) + ".", suffix=".part",
+        dir=os.path.dirname(destination))
     try:
         with os.fdopen(descriptor, "wb") as temp_file:
             with requests.get(url, allow_redirects=True, stream=True,
@@ -171,11 +201,13 @@ def download_database(url, destination):
         raise
 
 
-# reads the entire database and returns the descriptions per hash value,
-# how often each duplicate hash value occurs, the number of rows that have
-# been ignored, and the number of rows that have been merged into an entry
-# that was already there
 def read_database(filename):
+    """reads the entire database
+
+    Returns the descriptions per hash value, how often each duplicate hash
+    value occurs, the number of rows that have been ignored, and the number of
+    rows that have been merged into an entry that was already there.
+    """
     descriptions = {}
     duplicates = {}
     invalid_records = 0
@@ -183,12 +215,9 @@ def read_database(filename):
 
     connection = connect_read_only(filename)
     try:
-        cursor = connection.cursor()
-        cursor.execute("SELECT hash, name FROM HashDB")
-
-        for record in cursor:
+        for record in connection.execute("SELECT hash, name FROM HashDB"):
             # hash value related
-            hash_value = (record[0] or "").strip()
+            hash_value = clean_text(record[0])
             if hash_value == "hash":  # it is the header of the table
                 continue
             if hash_value == "":  # there is no hash value
@@ -201,17 +230,13 @@ def read_database(filename):
                 continue
             hash_value = hash_value.lower()
 
-            # description related
-            description = (record[1] or "").strip()
-            # removal of the line feeds, new lines, and resolve of any tabs in the description
-            description = description.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
-
             # add or update record
             if hash_value in descriptions:
                 merged_records += 1
                 duplicates[hash_value] = duplicates.get(hash_value, 1) + 1
             else:
                 descriptions[hash_value] = set()
+            description = clean_text(record[1])
             if description != "":
                 descriptions[hash_value].add(description)
     finally:
@@ -220,15 +245,16 @@ def read_database(filename):
     return descriptions, duplicates, invalid_records, merged_records
 
 
-# writes the hash values and their descriptions to the hash file and returns
-# the number of written records and the number of fixed records
 def write_hash_file(filename, descriptions, duplicates):
-    successful_records = 0
+    """writes the hash values and their descriptions to the hash file
+
+    Returns the number of written records and the number of fixed records.
+    """
     fixed_records = 0
 
     with open(filename, "w", newline='\n', encoding='utf-8') as malware_hashes:
         for hash_value, values in descriptions.items():
-            if len(values) == 0:  # there is no description
+            if not values:  # there is no description
                 description = NO_DESCRIPTION
                 fixed_records += 1
                 message(f"Warning: There is no description for hash value {hash_value}, I set the value to \"{NO_DESCRIPTION}\".")
@@ -240,79 +266,91 @@ def write_hash_file(filename, descriptions, duplicates):
                     message(f"Info: The hash value {hash_value} occurs {occurrences} times, merging descriptions: {description}")
                 else:
                     message(f"Info: The hash value {hash_value} occurs {occurrences} times with the same description, keeping one record.")
-            successful_records += 1
             print(f"{hash_value}  {description}", file=malware_hashes)
 
-    return successful_records, fixed_records
+    return len(descriptions), fixed_records
 
 
-def main():
-    args = parse_args()
-
-    # download or not to download?
-    database_local_exists = os.path.exists(args.database)
-    hash1 = None
-    if database_local_exists:
-        download_wanted = yesno(f"The file called {args.database} is already there, do you want to download the latest version from {args.url}? [y]: ")
-        if download_wanted:
-            print(f"Calculating hash of {args.database} ...")
-            hash1 = hashfile(args.database)
-    else:
-        download_wanted = yesno(f"The file called {args.database} is not there, do you want to download the latest version from {args.url}? [y]: ")
-
-    if download_wanted:
-        # Download the MalwareHashDB
-        print(f"Downloading the latest database from {args.url} and saving it to {args.database} ...")
-        try:
-            download_database(args.url, args.database)
-        except (requests.RequestException, ValueError, OSError) as error:
-            message(f"Error: The download has failed: {error}")
-            if database_local_exists:
-                message(f"Error: The file called {args.database} has been left untouched.")
-            return 1
-
-        if database_local_exists:
-            print(f"Calculating hash of {args.database} ...")
-            hash2 = hashfile(args.database)
-
-            # give the user a hint whether it is required to generate the .md5 file
-            if (hash1 == hash2):
-                print("This is the same database that we have had previously.")
-            else:
-                print("This is a new version of the database!")
-    else:
+def update_database(database, url):
+    """downloads the latest database if the user wants to"""
+    database_exists = os.path.exists(database)
+    state = "already there" if database_exists else "not there"
+    if not yesno(f"The file called {database} is {state}, do you want to download the latest version from {url}? [y]: "):
         print("Ok.")
+        return
 
-    if not os.path.exists(args.database):
-        message(f"Error: The file called {args.database} is not there, there is nothing to dump.")
-        return 1
+    previous_hash = None
+    if database_exists:
+        print(f"Calculating hash of {database} ...")
+        previous_hash = hashfile(database)
 
-    if os.path.exists(args.output):
-        print(f"The {args.output} is already there.")
+    print(f"Downloading the latest database from {url} and saving it to {database} ...")
+    try:
+        download_database(url, database)
+    except (requests.RequestException, ValueError, OSError) as error:
+        text = f"The download has failed: {error}"
+        if database_exists:
+            text += f"\nError: The file called {database} has been left untouched."
+        raise DumpError(text) from error
+
+    # give the user a hint whether it is required to generate the hash file
+    if database_exists:
+        print(f"Calculating hash of {database} ...")
+        if hashfile(database) == previous_hash:
+            print("This is the same database that we have had previously.")
+        else:
+            print("This is a new version of the database!")
+
+
+def generate_hash_file(database, output):
+    """dumps the database to the hash file if the user wants to"""
+    if os.path.exists(output):
+        print(f"The {output} is already there.")
         if not yesno("Do you want to regenerate the hash file? [y]: "):
             print("Ok.")
-            return 0
+            return
     else:
-        print(f"The {args.output} is not there.")
+        print(f"The {output} is not there.")
 
-    print(f"Generating the hash file {args.output}, please wait ...")
-
-    # read the entire SQLite database
+    print(f"Generating the hash file {output}, please wait ...")
     try:
-        descriptions, duplicates, invalid_records, merged_records = read_database(args.database)
+        descriptions, duplicates, invalid_records, merged_records = read_database(database)
     except sqlite3.Error as error:
-        message(f"Error: The file called {args.database} cannot be read as a MalwareHashDB database: {error}")
-        return 1
+        raise DumpError(f"The file called {database} cannot be read as a MalwareHashDB database: {error}") from error
 
-    # write the descriptions to a file
-    successful_records, fixed_records = write_hash_file(args.output, descriptions, duplicates)
+    try:
+        successful_records, fixed_records = write_hash_file(output, descriptions, duplicates)
+    except (OSError, KeyboardInterrupt):
+        message(f"Error: The hash file {output} has not been written completely.")
+        raise
 
     # print some statistics
     print()
     print(f"{invalid_records} invalid record{singular_or_plural(invalid_records)} been ignored.")
     print(f"{fixed_records} record{singular_or_plural(fixed_records)} been fixed.")
     print(f"{merged_records} record{singular_or_plural(merged_records)} been merged because of duplicate hash values.")
-    print(f"{successful_records} valid MD5 record{singular_or_plural(successful_records)} been written to {args.output}.")
+    print(f"{successful_records} valid MD5 record{singular_or_plural(successful_records)} been written to {output}.")
+
+
+def main():
+    """runs the script and returns its exit status"""
+    args = parse_args()
+    try:
+        if is_same_file(args.database, args.output):
+            raise DumpError(f"The database and the hash file must not be the same file: {args.output}")
+        update_database(args.database, args.url)
+        if not os.path.exists(args.database):
+            raise DumpError(f"The file called {args.database} is not there, there is nothing to dump.")
+        generate_hash_file(args.database, args.output)
+    except (DumpError, OSError) as error:
+        message(f"Error: {error}")
+        return 1
+    except EOFError:
+        message("\nError: There is no input to read an answer from.")
+        return 1
+    except KeyboardInterrupt:
+        message("\nInterrupted.")
+        return 130
     return 0
 
 

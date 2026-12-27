@@ -85,3 +85,11 @@ python3 -m venv .venv
 .venv/bin/pip install requests
 .venv/bin/python3 dumahadaba.py
 ```
+
+## Tests
+
+The unit tests do not access the network. Run them in the directory of the script, with the virtual environment if you use one:
+
+```
+.venv/bin/python3 -m unittest
+```
